@@ -1,0 +1,85 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function role() {
+      return signedIn() && userDoc().exists() ? userDoc().data.role : "";
+    }
+
+    function companyId() {
+      return signedIn() && userDoc().exists() ? userDoc().data.companyId : "";
+    }
+
+    function isTi() {
+      return role() == "ti";
+    }
+
+    function isManager() {
+      return role() in ["ti", "gerente", "administrativo", "professor"];
+    }
+
+    function sameCompany(data) {
+      return isTi() || data.companyId == companyId();
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn() && (isTi() || userId == request.auth.uid || resource.data.companyId == companyId());
+      allow create: if signedIn() && isManager() && sameCompany(request.resource.data);
+      allow update: if signedIn() && (isTi() || (isManager() && sameCompany(resource.data) && sameCompany(request.resource.data)));
+      allow delete: if signedIn() && isTi();
+    }
+
+    match /companies/{companyIdDoc} {
+      allow read: if signedIn() && (isTi() || companyIdDoc == companyId());
+      allow create, update, delete: if signedIn() && isTi();
+    }
+
+    match /people/{personId} {
+      allow read: if signedIn() && sameCompany(resource.data);
+      allow create: if signedIn() && isManager() && sameCompany(request.resource.data);
+      allow update: if signedIn() && isManager() && sameCompany(resource.data) && sameCompany(request.resource.data);
+      allow delete: if signedIn() && isTi();
+    }
+
+    match /attendance/{attendanceId} {
+      allow read: if signedIn() && sameCompany(resource.data);
+      allow create: if signedIn() && sameCompany(request.resource.data);
+      allow update: if signedIn() && isManager() && sameCompany(resource.data) && sameCompany(request.resource.data);
+      allow delete: if signedIn() && isTi();
+    }
+
+    match /devices/{deviceId} {
+      allow read: if signedIn() && sameCompany(resource.data);
+      allow create, update: if signedIn() && isManager() && sameCompany(request.resource.data);
+      allow delete: if signedIn() && isTi();
+    }
+
+    match /rolePermissions/{roleId} {
+      allow read: if signedIn() && sameCompany(resource.data);
+      allow create: if signedIn() && isManager() && sameCompany(request.resource.data);
+      allow update: if signedIn() && isManager() && sameCompany(resource.data) && sameCompany(request.resource.data);
+      allow delete: if signedIn() && isTi();
+    }
+
+    match /schoolClasses/{classId} {
+      allow read: if signedIn() && sameCompany(resource.data);
+      allow create: if signedIn() && isManager() && sameCompany(request.resource.data);
+      allow update: if signedIn() && isManager() && sameCompany(resource.data) && sameCompany(request.resource.data);
+      allow delete: if signedIn() && isTi();
+    }
+
+    match /biometricCommands/{commandId} {
+      allow read: if signedIn() && sameCompany(resource.data);
+      allow create: if signedIn() && isManager() && sameCompany(request.resource.data);
+      allow update: if signedIn() && isManager() && sameCompany(resource.data) && sameCompany(request.resource.data);
+      allow delete: if signedIn() && isTi();
+    }
+  }
+}
