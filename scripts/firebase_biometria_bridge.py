@@ -1,17 +1,17 @@
 """
-Integração local do Arduino/sensor digital com Firebase.
+Integracao local do Arduino/sensor digital com Firebase.
 
-O script lê a porta serial do Arduino, registra presença no Firestore e também
-observa o comando de cadastro digital gerado pela tela Cadastro biométrico.
+O script le a porta serial do Arduino, registra presenca no Firestore e observa
+o documento biometricCommands/{DEVICE_ID}. As telas do app escrevem nesse
+documento para colocar o Arduino em modo de cadastro, presenca ou parada.
 
 Requisitos:
   pip install pyserial firebase-admin
 
 Antes de rodar:
-  1. Baixe serviceAccountKey.json no Firebase Console > Configurações do projeto > Contas de serviço.
+  1. Baixe serviceAccountKey.json no Firebase Console > Configuracoes do projeto > Contas de servico.
   2. Coloque o arquivo na raiz do projeto ou defina GOOGLE_APPLICATION_CREDENTIALS.
   3. Ajuste PORTA_ARDUINO, COMPANY_ID e DEVICE_ID abaixo.
-  4. O Arduino deve aceitar CADASTRAR ou CADASTRAR;ID pela serial para iniciar o cadastro digital.
 """
 
 from __future__ import annotations
@@ -46,6 +46,29 @@ def command_ref(db):
     return db.collection("biometricCommands").document(DEVICE_ID)
 
 
+def set_command_state(db, payload: dict):
+    command_ref(db).set({**payload, "updatedAt": iso_now()}, merge=True)
+
+
+def update_sensor_state(db, payload: dict):
+    now = iso_now()
+    command_ref(db).set({
+        **payload,
+        "lastSeenAt": now,
+        "updatedAt": now,
+    }, merge=True)
+
+
+def parse_template_count(line: str):
+    for part in line.split(";"):
+        if part.startswith("DIGITAIS="):
+            try:
+                return int(part.split("=", 1)[1])
+            except ValueError:
+                return None
+    return None
+
+
 def find_person_by_sensor(db, sensor_id: str):
     query = db.collection("people").where("digitalSensorId", "==", sensor_id).limit(1)
     if COMPANY_ID:
@@ -61,6 +84,7 @@ def register_presence(db, sensor_id: str):
     person_id, person = find_person_by_sensor(db, sensor_id)
     if not person:
         print(f"Digital {sensor_id} reconhecida no sensor, mas sem pessoa vinculada no Firebase.")
+        mark_digital_not_found(db, sensor_id)
         return
 
     payload = {
@@ -73,19 +97,45 @@ def register_presence(db, sensor_id: str):
         "deviceId": DEVICE_ID,
         "recordedAt": iso_now(),
         "createdBy": "arduino-bridge",
-        "notes": f"Registro automático do sensor digital ID {sensor_id}",
+        "notes": f"Registro automatico do sensor digital ID {sensor_id}",
     }
     db.collection("attendance").add(payload)
-    print(f"Presença registrada: {payload['personName']} | digital {sensor_id} | {payload['recordedAt']}")
+    set_command_state(db, {
+        "action": "attendance",
+        "status": "recognized",
+        "sensorId": sensor_id,
+        "personId": person_id,
+        "personName": payload["personName"],
+        "message": "Presenca registrada por digital",
+    })
+    print(f"Presenca registrada: {payload['personName']} | digital {sensor_id} | {payload['recordedAt']}")
 
 
-def send_enrollment_to_arduino(ser, sensor_id: str = ""):
-    command = f"CADASTRAR;{sensor_id}" if sensor_id else "CADASTRAR"
+def write_serial(ser, command: str):
     ser.write(f"{command}\n".encode("utf-8"))
     print(f"Comando enviado ao Arduino: {command}")
 
 
-def watch_enrollment_commands(db, ser):
+def send_register_mode(ser):
+    write_serial(ser, "MODE_REGISTER")
+
+
+def send_enrollment_to_arduino(ser, sensor_id: str = ""):
+    send_register_mode(ser)
+    time.sleep(0.2)
+    command = f"ENROLL;{sensor_id}" if sensor_id else "ENROLL"
+    write_serial(ser, command)
+
+
+def send_attendance_mode(ser):
+    write_serial(ser, "MODE_ATTENDANCE")
+
+
+def send_stop(ser):
+    write_serial(ser, "STOP")
+
+
+def watch_biometric_commands(db, ser):
     ref = command_ref(db)
 
     def on_snapshot(doc_snapshot, _changes, _read_time):
@@ -93,41 +143,237 @@ def watch_enrollment_commands(db, ser):
             if not snapshot.exists:
                 continue
             data = snapshot.to_dict()
-            if data.get("action") != "enroll" or data.get("status") != "waiting":
+            action = data.get("action")
+            status = data.get("status")
+
+            if status != "waiting":
                 continue
             if COMPANY_ID and data.get("companyId") not in ("", COMPANY_ID):
                 continue
 
-            requested_sensor_id = str(data.get("requestedSensorId") or "").strip()
-            send_enrollment_to_arduino(ser, requested_sensor_id)
-            ref.set({
-                "status": "sent",
-                "message": "Comando de cadastro enviado ao Arduino",
-                "updatedAt": iso_now(),
-            }, merge=True)
+            if action == "register_mode":
+                send_register_mode(ser)
+                ref.set({
+                    "status": "active",
+                    "sensorMode": "register",
+                    "enrollmentStep": "ready",
+                    "message": "Modo de cadastro digital ativo",
+                    "updatedAt": iso_now(),
+                }, merge=True)
+                continue
+
+            if action == "enroll":
+                requested_sensor_id = str(data.get("requestedSensorId") or "").strip()
+                send_enrollment_to_arduino(ser, requested_sensor_id)
+                ref.set({
+                    "status": "sent",
+                    "sensorMode": "register",
+                    "enrollmentStep": "processing",
+                    "message": "Comando de cadastro enviado ao Arduino",
+                    "updatedAt": iso_now(),
+                }, merge=True)
+                continue
+
+            if action == "attendance":
+                send_attendance_mode(ser)
+                ref.set({
+                    "status": "active",
+                    "sensorMode": "attendance",
+                    "message": "Modo de presenca digital ativo",
+                    "updatedAt": iso_now(),
+                }, merge=True)
+                continue
+
+            if action == "stop":
+                send_stop(ser)
+                ref.set({
+                    "status": "stopped",
+                    "sensorMode": "stop",
+                    "enrollmentStep": "idle",
+                    "message": "Sensor digital parado",
+                    "updatedAt": iso_now(),
+                }, merge=True)
 
     return ref.on_snapshot(on_snapshot)
 
 
 def mark_enrollment_done(db, sensor_id: str):
-    payload = {
+    set_command_state(db, {
         "status": "done",
         "sensorId": sensor_id,
+        "sensorMode": "register",
+        "enrollmentStep": "done",
         "message": "Digital cadastrada no sensor",
-        "updatedAt": iso_now(),
-    }
-    command_ref(db).set(payload, merge=True)
+    })
     suffix = f" ID {sensor_id}" if sensor_id else ""
     print(f"Cadastro digital recebido do sensor{suffix}.")
 
 
 def mark_enrollment_error(db, message: str):
-    command_ref(db).set({
+    set_command_state(db, {
+        "status": "error",
+        "sensorMode": "error",
+        "enrollmentStep": "error",
+        "message": message,
+    })
+    print(f"Falha no cadastro digital: {message}")
+
+
+def mark_digital_not_found(db, sensor_id: str = ""):
+    set_command_state(db, {
+        "action": "attendance",
+        "status": "not_found",
+        "sensorId": sensor_id,
+        "message": "Digital nao cadastrada",
+    })
+    print("Digital nao cadastrada.")
+
+
+def mark_digital_error(db, message: str):
+    set_command_state(db, {
+        "action": "attendance",
         "status": "error",
         "message": message,
-        "updatedAt": iso_now(),
-    }, merge=True)
-    print(f"Falha no cadastro digital: {message}")
+    })
+    print(f"Falha na leitura digital: {message}")
+
+
+def update_from_arduino_line(db, line: str):
+    payload = {
+        "sensorOnline": True,
+        "lastSensorLine": line,
+        "lastSensorMessage": line,
+    }
+
+    if line.startswith("BOOT;"):
+        update_sensor_state(db, {
+            **payload,
+            "sensorMode": "boot",
+            "sensorReady": False,
+            "lastSensorMessage": "Arduino inicializado",
+        })
+        return
+
+    if line.startswith("READY;"):
+        count = parse_template_count(line)
+        ready_payload = {
+            **payload,
+            "sensorMode": "ready",
+            "sensorReady": True,
+            "lastSensorMessage": "Sensor pronto para configuracao",
+        }
+        if count is not None:
+            ready_payload["sensorTemplateCount"] = count
+        update_sensor_state(db, ready_payload)
+        return
+
+    if line.startswith("SENSOR_ERRO"):
+        parts = line.split(";", 1)
+        update_sensor_state(db, {
+            **payload,
+            "status": "error",
+            "sensorOnline": False,
+            "sensorReady": False,
+            "sensorMode": "error",
+            "lastSensorMessage": parts[1].strip() if len(parts) == 2 else "Sensor digital nao encontrado",
+            "message": parts[1].strip() if len(parts) == 2 else "Sensor digital nao encontrado",
+        })
+        return
+
+    if line == "MODE;REGISTER":
+        update_sensor_state(db, {
+            **payload,
+            "status": "active",
+            "sensorMode": "register",
+            "sensorReady": True,
+            "enrollmentStep": "ready",
+            "lastSensorMessage": "Sensor em modo de cadastro",
+        })
+        return
+
+    if line == "MODE;ATTENDANCE":
+        update_sensor_state(db, {
+            **payload,
+            "status": "active",
+            "sensorMode": "attendance",
+            "sensorReady": True,
+            "lastSensorMessage": "Sensor em modo de presenca",
+        })
+        return
+
+    if line == "MODE;STOP":
+        update_sensor_state(db, {
+            **payload,
+            "status": "stopped",
+            "sensorMode": "stop",
+            "enrollmentStep": "idle",
+            "lastSensorMessage": "Sensor parado",
+        })
+        return
+
+    if line.startswith("CADASTRO_DIGITAL_ATIVO"):
+        update_sensor_state(db, {
+            **payload,
+            "status": "active",
+            "sensorMode": "register",
+            "enrollmentStep": "ready",
+            "lastSensorMessage": "Pronto para iniciar o cadastro digital",
+        })
+        return
+
+    if line.startswith("CADASTRO_INICIADO"):
+        update_sensor_state(db, {
+            **payload,
+            "status": "reading",
+            "sensorMode": "register",
+            "enrollmentStep": "place_first",
+            "lastSensorMessage": "Cadastro iniciado. Aguardando primeira leitura",
+        })
+        return
+
+    if line.startswith("COLOQUE_DEDO"):
+        update_sensor_state(db, {
+            **payload,
+            "status": "reading",
+            "sensorMode": "register",
+            "enrollmentStep": "place_first",
+            "lastSensorMessage": "Coloque o dedo no sensor pela primeira vez",
+        })
+        return
+
+    if line.startswith("RETIRE_DEDO"):
+        update_sensor_state(db, {
+            **payload,
+            "status": "reading",
+            "sensorMode": "register",
+            "enrollmentStep": "remove_finger",
+            "lastSensorMessage": "Retire o dedo e aguarde a segunda leitura",
+        })
+        return
+
+    if line.startswith("COLOQUE_MESMO_DEDO"):
+        update_sensor_state(db, {
+            **payload,
+            "status": "reading",
+            "sensorMode": "register",
+            "enrollmentStep": "place_second",
+            "lastSensorMessage": "Coloque o mesmo dedo novamente",
+        })
+        return
+
+    if line.startswith("COUNT;"):
+        parts = line.split(";")
+        try:
+            count = int(parts[1])
+        except (IndexError, ValueError):
+            count = None
+        if count is not None:
+            update_sensor_state(db, {
+                **payload,
+                "sensorTemplateCount": count,
+                "lastSensorMessage": f"{count} digitais salvas no sensor",
+            })
+        return
 
 
 def main():
@@ -135,29 +381,35 @@ def main():
     print("Conectando ao Arduino...")
     ser = serial.Serial(PORTA_ARDUINO, BAUD_RATE, timeout=1)
     time.sleep(2)
-    watch = watch_enrollment_commands(db, ser)
-    print("Ponte Firebase iniciada. Não abra o Monitor Serial da IDE ao mesmo tempo.")
+    watch = watch_biometric_commands(db, ser)
+    print("Ponte Firebase iniciada. Nao abra o Monitor Serial da IDE ao mesmo tempo.")
 
     try:
-      while True:
-          line = ser.readline().decode("utf-8", errors="ignore").strip()
-          if not line:
-              continue
-          print("[ARDUINO]", line)
+        while True:
+            line = ser.readline().decode("utf-8", errors="ignore").strip()
+            if not line:
+                continue
+            print("[ARDUINO]", line)
+            update_from_arduino_line(db, line)
 
-          if line.startswith("PRESENCA;"):
-              parts = line.split(";")
-              if len(parts) >= 2:
-                  register_presence(db, parts[1].strip())
-          elif line.startswith("CADASTRO_OK"):
-              parts = line.split(";")
-              sensor_id = parts[1].strip() if len(parts) >= 2 else ""
-              mark_enrollment_done(db, sensor_id)
-          elif line.startswith("CADASTRO_ERRO"):
-              parts = line.split(";", 1)
-              mark_enrollment_error(db, parts[1].strip() if len(parts) == 2 else "Erro informado pelo sensor")
-          elif line == "LIMPEZA_OK":
-              print("Digitais apagadas do sensor. Os registros no Firebase foram mantidos por segurança.")
+            if line.startswith("PRESENCA;"):
+                parts = line.split(";")
+                if len(parts) >= 2:
+                    register_presence(db, parts[1].strip())
+            elif line.startswith("PRESENCA_NEGADA"):
+                mark_digital_not_found(db)
+            elif line.startswith("PRESENCA_ERRO"):
+                parts = line.split(";", 1)
+                mark_digital_error(db, parts[1].strip() if len(parts) == 2 else "Digital ilegivel")
+            elif line.startswith("CADASTRO_OK"):
+                parts = line.split(";")
+                sensor_id = parts[1].strip() if len(parts) >= 2 else ""
+                mark_enrollment_done(db, sensor_id)
+            elif line.startswith("CADASTRO_ERRO"):
+                parts = line.split(";", 1)
+                mark_enrollment_error(db, parts[1].strip() if len(parts) == 2 else "Erro informado pelo sensor")
+            elif line == "LIMPEZA_OK":
+                print("Digitais apagadas do sensor. Os registros no Firebase foram mantidos por seguranca.")
     finally:
         watch.unsubscribe()
         ser.close()

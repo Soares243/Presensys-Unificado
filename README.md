@@ -298,9 +298,9 @@ Dispositivos de presença, como Arduino/sensor digital ou totem facial.
 
 ---
 
-## 9. Cadastro facial e digital juntos
+## 9. Cadastro de pessoas e biometria
 
-A tela **Cadastro biométrico** possui uma única tela para as duas biometrias:
+A tela **Alunos e colaboradores** cadastra a pessoa e define o tipo de biometria:
 
 - `Facial e digital`
 - `Somente facial`
@@ -308,11 +308,11 @@ A tela **Cadastro biométrico** possui uma única tela para as duas biometrias:
 
 ### Facial
 
-O navegador abre a câmera, captura a foto e salva no Firebase Storage.
+Cada pessoa pode ter uma foto de referência salva no Firebase Storage em `facialPhotoUrl`/`facialStoragePath`. A tela **Presenças** usa essas fotos como referência para tentar o reconhecimento facial automático.
 
 ### Digital
 
-O sistema salva o ID da digital gravado no sensor. O navegador não grava a digital diretamente no Arduino. O Arduino/sensor grava a digital e o PresenSys guarda o vínculo no Firestore.
+A tela **Cadastro biométrico** agora serve apenas para selecionar uma pessoa já cadastrada e vincular a digital. Ao abrir a tela, o app aciona o Arduino em modo de cadastro. Ao selecionar uma pessoa com biometria digital, o bridge envia o comando de gravação e o PresenSys salva o `digitalSensorId` retornado pelo sensor.
 
 ---
 
@@ -324,7 +324,7 @@ O arquivo está em:
 scripts/firebase_biometria_bridge.py
 ```
 
-Ele substitui o antigo PostgreSQL. Agora o script lê a serial do Arduino e salva a presença direto no Firestore.
+Ele substitui o antigo PostgreSQL. Agora o script lê a serial do Arduino, muda o modo do sensor conforme a tela aberta e salva a presença direto no Firestore.
 
 ### Instalar dependências Python
 
@@ -368,6 +368,8 @@ digitalSensorId = "1"
 
 E cria um registro em `attendance`.
 
+Na tela **Presenças**, o app grava `action: "attendance"` em `biometricCommands/arduino-digital-01`; o bridge envia `MODE_ATTENDANCE` ao Arduino. Se o sensor reconhecer uma digital sem pessoa vinculada no Firestore, a tela mostra **Digital não cadastrada**.
+
 ---
 
 ## 11. Observações importantes sobre biometria facial
@@ -393,8 +395,8 @@ src/pages/Dashboard.tsx              Painel geral
 src/pages/Companies.tsx              Cadastro de empresas
 src/pages/Users.tsx                  Cadastro de usuários/perfis
 src/pages/People.tsx                 Cadastro de alunos/colaboradores
-src/pages/BiometricRegister.tsx      Cadastro facial e digital unificado
-src/pages/Attendance.tsx             Registro de presença
+src/pages/BiometricRegister.tsx      Cadastro digital por pessoa existente
+src/pages/Attendance.tsx             Registro automático de presença
 src/services/firebase.ts             Configuração Firebase
 firestore.rules                      Regras do Firestore
 storage.rules                        Regras do Storage
@@ -416,14 +418,14 @@ scripts/firebase_biometria_bridge.py Ponte Arduino -> Firebase
 8. Cadastrar empresas.
 9. Cadastrar usuários.
 10. Cadastrar alunos/colaboradores.
-11. Abrir **Cadastro biométrico** e escolher facial, digital ou ambas.
-12. Registrar presenças em **Presenças** ou pelo script do Arduino.
+11. Abrir **Cadastro biométrico**, selecionar a pessoa e cadastrar a digital.
+12. Abrir **Presenças** para ativar automaticamente a câmera facial e o sensor digital.
 ---
 
 ## 14. Monitoramento, turmas e cadastro digital remoto
 
 A tela **Monitoramento** usa as coleções `rolePermissions` e `schoolClasses` para cargos, permissões, turmas, salas, graduação, professores e pessoas vinculadas.
 
-A tela **Cadastro biométrico** grava `canAccessSystem`, `canRegisterAttendance`, `rolePermissionId` e `groupIds` em `people` para separar quem acessa o sistema, quem coleta presença ou quem usa as duas opções.
+A tela **Alunos e colaboradores** grava os dados principais em `people`, incluindo o tipo de biometria. A tela **Cadastro biométrico** atualiza apenas o vínculo `digitalSensorId`.
 
-Ao abrir o cadastro biométrico, o app grava `biometricCommands/arduino-digital-01`. O script `scripts/firebase_biometria_bridge.py` observa esse documento e envia `CADASTRAR` ou `CADASTRAR;ID` pela serial. Depois do cadastro, o Arduino deve responder `CADASTRO_OK;ID` para a tela preencher o ID da digital.
+Ao abrir o cadastro biométrico, o app grava `action: "register_mode"` em `biometricCommands/arduino-digital-01`; o bridge envia `MODE_REGISTER`. Ao selecionar uma pessoa, o app grava `action: "enroll"` e o bridge envia `ENROLL` ou `ENROLL;<id>`. Depois do cadastro, o Arduino deve responder `CADASTRO_OK;ID` para a tela preencher o ID da digital.

@@ -18,13 +18,25 @@ export default function CameraCapture({ onCapture }: { onCapture: (dataUrl: stri
     setError("");
     setPhoto("");
     onCapture("");
+
     stopCamera();
     setCameraOpen(true);
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: "user",
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
+        audio: false,
+      });
+
       streamRef.current = stream;
-      if (videoRef.current) videoRef.current.srcObject = stream;
+
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+      }
     } catch {
       setCameraOpen(false);
       setError("Não foi possível acessar a câmera. Verifique as permissões do navegador.");
@@ -33,21 +45,47 @@ export default function CameraCapture({ onCapture }: { onCapture: (dataUrl: stri
 
   function capture() {
     const video = videoRef.current;
+
     if (!video || !cameraOpen) return;
+
     const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth || 640;
-    canvas.height = video.videoHeight || 480;
+
+    // Reduz o tamanho da imagem para não ultrapassar o limite do Firestore
+    const maxWidth = 480;
+    const maxHeight = 360;
+
+    const videoWidth = video.videoWidth || 640;
+    const videoHeight = video.videoHeight || 480;
+
+    const scale = Math.min(maxWidth / videoWidth, maxHeight / videoHeight);
+
+    canvas.width = Math.round(videoWidth * scale);
+    canvas.height = Math.round(videoHeight * scale);
+
     const context = canvas.getContext("2d");
+
     if (!context) return;
+
     context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+
+    // Gera a foto em Base64 comprimida
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.7);
+
     setPhoto(dataUrl);
     onCapture(dataUrl);
     stopCamera();
   }
 
+  function clearPhoto() {
+    setPhoto("");
+    onCapture("");
+    stopCamera();
+  }
+
   useEffect(() => {
-    if (videoRef.current && streamRef.current) videoRef.current.srcObject = streamRef.current;
+    if (videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+    }
   }, [cameraOpen]);
 
   useEffect(() => {
@@ -64,13 +102,27 @@ export default function CameraCapture({ onCapture }: { onCapture: (dataUrl: stri
       ) : cameraOpen ? (
         <video ref={videoRef} autoPlay playsInline muted />
       ) : (
-        <div className="camera-placeholder"><Camera size={54} /></div>
+        <div className="camera-placeholder">
+          <Camera size={54} />
+        </div>
       )}
+
       {error ? <p className="error-text">{error}</p> : null}
+
       <div className="camera-actions">
-        <button className="btn btn-secondary" type="button" onClick={() => void startCamera()}><Camera size={16} /> Abrir câmera</button>
-        <button className="btn btn-primary" disabled={!cameraOpen} type="button" onClick={capture}><Check size={16} /> Capturar</button>
-        {photo || cameraOpen ? <button className="btn btn-ghost" type="button" onClick={() => { setPhoto(""); onCapture(""); stopCamera(); }}><X size={16} /> Limpar</button> : null}
+        <button className="btn btn-secondary" type="button" onClick={() => void startCamera()}>
+          <Camera size={16} /> Abrir câmera
+        </button>
+
+        <button className="btn btn-primary" disabled={!cameraOpen} type="button" onClick={capture}>
+          <Check size={16} /> Capturar
+        </button>
+
+        {photo || cameraOpen ? (
+          <button className="btn btn-ghost" type="button" onClick={clearPhoto}>
+            <X size={16} /> Limpar
+          </button>
+        ) : null}
       </div>
     </div>
   );

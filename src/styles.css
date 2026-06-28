@@ -126,6 +126,46 @@ input:focus, select:focus { border-color: var(--primary); box-shadow: 0 0 0 4px 
 .command-banner strong, .command-banner span { display: block; }
 .command-banner span { color: var(--muted); font-weight: 700; margin-top: 2px; }
 .biometric-grid { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(280px, .75fr); gap: 18px; margin-top: 18px; }
+.biometric-grid.digital-only { grid-template-columns: minmax(280px, 560px); }
+.selected-biometry-card { margin-top: 16px; border: 1px solid var(--border); background: var(--panel-soft); border-radius: 18px; padding: 16px; display: grid; grid-template-columns: minmax(220px, 1fr) auto auto; gap: 16px; align-items: center; }
+.selected-biometry-card h2 { margin: 4px 0; font-size: 22px; }
+.selected-biometry-card p { margin: 0; color: var(--muted); font-weight: 700; }
+.eyebrow { color: var(--muted); font-size: 12px; font-weight: 900; text-transform: uppercase; letter-spacing: .04em; }
+.biometry-chip-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.biometry-chip { border: 1px solid var(--border); background: var(--panel); border-radius: 999px; color: var(--muted); display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 900; padding: 8px 11px; white-space: nowrap; }
+.biometry-chip.enabled { color: var(--primary-dark); border-color: rgba(13,159,110,.34); background: rgba(13,159,110,.10); }
+.sensor-live-banner { align-items: flex-start; }
+.sensor-meta-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.sensor-meta-row small { border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); font-weight: 900; padding: 5px 9px; }
+.biometric-register-grid { display: grid; grid-template-columns: repeat(2, minmax(320px, 1fr)); gap: 18px; margin-top: 18px; align-items: start; }
+.card-title-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.card-title-row h3 { margin: 0; }
+.card-title-row p { margin: 6px 0 0; color: var(--muted); font-weight: 700; line-height: 1.45; }
+.enrollment-card { gap: 16px; }
+.fingerprint-enrollment { position: relative; min-height: 260px; border: 1px solid var(--border); border-radius: 18px; overflow: hidden; background: linear-gradient(135deg, rgba(13,159,110,.12), rgba(37,147,232,.15)); display: grid; place-items: center; }
+.sensor-pad { position: relative; width: min(78%, 360px); height: 150px; border-radius: 28px; border: 1px solid rgba(13,159,110,.26); background: rgba(255,255,255,.58); color: var(--primary); display: grid; place-items: center; overflow: hidden; box-shadow: inset 0 0 30px rgba(13,159,110,.10); }
+.scan-line { position: absolute; left: 16px; right: 16px; top: 18px; height: 3px; border-radius: 999px; background: rgba(13,159,110,.75); opacity: 0; box-shadow: 0 0 18px rgba(13,159,110,.55); }
+.finger-orb { position: absolute; top: 18px; width: 86px; height: 86px; border-radius: 999px; background: var(--panel); border: 1px solid rgba(13,159,110,.30); color: var(--primary); display: grid; place-items: center; box-shadow: 0 14px 34px rgba(12, 38, 63, .16); transform: translateY(-10px); }
+.fingerprint-enrollment.processing .finger-orb,
+.fingerprint-enrollment.place_first .finger-orb,
+.fingerprint-enrollment.place_second .finger-orb { animation: finger-touch 1.45s ease-in-out infinite; }
+.fingerprint-enrollment.remove_finger .finger-orb { animation: finger-lift 1.1s ease-in-out infinite; }
+.fingerprint-enrollment.place_second .finger-orb { animation-delay: .15s; }
+.fingerprint-enrollment.processing .scan-line,
+.fingerprint-enrollment.place_first .scan-line,
+.fingerprint-enrollment.place_second .scan-line { opacity: 1; animation: scan-sweep 1.2s ease-in-out infinite; }
+.fingerprint-enrollment.done { background: linear-gradient(135deg, rgba(22,101,52,.16), rgba(13,159,110,.18)); }
+.fingerprint-enrollment.done .finger-orb { transform: translateY(68px); color: #166534; border-color: #86efac; }
+.fingerprint-enrollment.error { background: #fff1f2; }
+.fingerprint-enrollment.error .finger-orb { color: var(--danger); border-color: #fecdd3; }
+.enrollment-steps { display: flex; flex-wrap: wrap; gap: 8px; }
+.enrollment-steps span { border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 900; padding: 8px 10px; }
+.enrollment-steps span.active { border-color: rgba(37,147,232,.45); color: var(--text); background: rgba(37,147,232,.12); }
+.enrollment-steps span.done { border-color: #86efac; color: #166534; background: #dcfce7; }
+.enrollment-steps span.error { border-color: #fecdd3; color: #be123c; background: #ffe4e6; }
+.facial-register-card .camera-box { background: var(--panel); }
+.empty-biometry-state { margin-top: 18px; border: 1px dashed var(--border); border-radius: 18px; min-height: 260px; background: var(--panel-soft); color: var(--muted); display: grid; place-items: center; align-content: center; gap: 10px; text-align: center; padding: 24px; }
+.empty-biometry-state strong { color: var(--text); font-size: 20px; }
 .camera-box { border: 1px solid var(--border); background: var(--panel-soft); border-radius: 20px; padding: 14px; }
 .camera-box video, .camera-box img, .camera-placeholder { width: 100%; height: 320px; object-fit: cover; border-radius: 16px; background: #111827; }
 .camera-placeholder { display: grid; place-items: center; color: rgba(255,255,255,.86); }
@@ -136,6 +176,17 @@ input:focus, select:focus { border-color: var(--primary); box-shadow: 0 0 0 4px 
 .attendance-form { display: grid; gap: 14px; }
 .records-panel { min-width: 0; }
 .info-box { border: 1px dashed var(--border); background: var(--panel-soft); padding: 14px; border-radius: 16px; color: var(--muted); font-weight: 700; }
+.live-attendance-panel { padding: 18px; }
+.live-attendance-grid { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(280px, .7fr); gap: 18px; align-items: stretch; }
+.sensor-card { border: 1px solid var(--border); border-radius: 18px; background: var(--panel-soft); padding: 18px; display: grid; gap: 14px; align-content: start; min-width: 0; }
+.sensor-card .panel-header { margin-bottom: 0; }
+.auto-camera { padding: 10px; }
+.auto-camera video { display: block; width: 100%; height: 320px; object-fit: cover; border-radius: 16px; background: #111827; }
+.attendance-fingerprint { height: 320px; }
+.sensor-status { margin: 0; border-radius: 14px; padding: 12px 14px; font-weight: 900; line-height: 1.35; overflow-wrap: anywhere; }
+.sensor-status.info { background: rgba(37, 147, 232, .12); color: var(--text); border: 1px solid rgba(37, 147, 232, .22); }
+.sensor-status.success { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+.sensor-status.error { background: #ffe4e6; color: #be123c; border: 1px solid #fecdd3; }
 
 .monitoring-grid { display: grid; grid-template-columns: minmax(320px, .85fr) minmax(380px, 1.15fr); gap: 20px; align-items: start; margin-bottom: 20px; }
 .stack-form { display: grid; gap: 14px; }
@@ -143,11 +194,27 @@ input:focus, select:focus { border-color: var(--primary); box-shadow: 0 0 0 4px 
 .two-columns { grid-template-columns: repeat(2, minmax(180px, 1fr)); }
 .spaced-table { margin-top: 18px; }
 
+@keyframes finger-touch {
+  0%, 100% { transform: translateY(-16px) scale(.96); }
+  50% { transform: translateY(68px) scale(1); }
+}
+
+@keyframes finger-lift {
+  0%, 100% { transform: translateY(70px) scale(1); }
+  55% { transform: translateY(-20px) scale(.96); }
+}
+
+@keyframes scan-sweep {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(108px); }
+}
+
 @media (max-width: 980px) {
   .app-shell { display: block; }
   .sidebar { position: static; width: 100%; min-width: 0; height: auto; }
   .content { max-width: none; padding: 20px; }
-  .stats-grid, .form-grid, .biometric-grid, .attendance-grid, .login-page, .access-grid, .monitoring-grid, .permission-grid, .two-columns { grid-template-columns: 1fr; }
+  .stats-grid, .form-grid, .biometric-grid, .biometric-register-grid, .selected-biometry-card, .attendance-grid, .live-attendance-grid, .login-page, .access-grid, .monitoring-grid, .permission-grid, .two-columns { grid-template-columns: 1fr; }
+  .biometry-chip-row { justify-content: flex-start; }
   .form-grid .is-wide { grid-column: auto; }
   .login-side { display: none; }
 }

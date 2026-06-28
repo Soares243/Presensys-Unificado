@@ -2,6 +2,7 @@ export type UserRole = "ti" | "gerente" | "administrativo" | "professor" | "cola
 export type PersonType = "aluno" | "colaborador";
 export type BiometricMode = "facial" | "digital" | "facial_digital";
 export type AttendanceMethod = "facial" | "digital" | "manual";
+
 export type PermissionKey =
   | "monitorar_painel"
   | "monitorar_turmas"
@@ -63,8 +64,14 @@ export type Person = {
   canRegisterAttendance?: boolean;
   groupIds?: string[];
   biometricMode: BiometricMode;
+
+  // Facial em Base64 salva direto no Firestore
+  facialPhotoBase64?: string;
+
+  // Mantive esses dois para compatibilidade com cadastros antigos
   facialPhotoUrl?: string;
   facialStoragePath?: string;
+
   digitalSensorId?: string;
   active: boolean;
   createdAt: string;
@@ -97,7 +104,13 @@ export type AttendanceRecord = {
   method: AttendanceMethod;
   status: "presente" | "pendente" | "falha";
   deviceId?: string;
+
+  // Comprovante em Base64 salvo direto no Firestore
+  evidenceBase64?: string;
+
+  // Mantido para compatibilidade com registros antigos
   evidenceUrl?: string;
+
   recordedAt: string;
   createdBy: string;
   notes?: string;
@@ -118,10 +131,20 @@ export type BiometricCommand = {
   id: string;
   companyId: string;
   deviceId: string;
-  action: "enroll";
-  status: "waiting" | "sent" | "done" | "error";
+  action: "register_mode" | "enroll" | "attendance" | "stop";
+  status: "waiting" | "sent" | "active" | "reading" | "done" | "recognized" | "not_found" | "stopped" | "error";
   requestedSensorId?: string;
   sensorId?: string;
+  personId?: string;
+  personName?: string;
+  sensorOnline?: boolean;
+  sensorReady?: boolean;
+  sensorMode?: "boot" | "ready" | "register" | "attendance" | "stop" | "error";
+  sensorTemplateCount?: number;
+  enrollmentStep?: "idle" | "ready" | "place_first" | "remove_finger" | "place_second" | "processing" | "done" | "error";
+  lastSensorLine?: string;
+  lastSensorMessage?: string;
+  lastSeenAt?: string;
   message?: string;
   requestedAt: string;
   updatedAt: string;

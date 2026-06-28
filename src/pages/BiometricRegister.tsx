@@ -1,262 +1,386 @@
-import { addDoc, arrayUnion, collection, doc, onSnapshot, orderBy, query, setDoc, updateDoc, where } from "firebase/firestore";
-import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
-import { FormEvent, useEffect, useMemo, useState } from "react";
-import { Fingerprint, ShieldCheck, UserCheck } from "lucide-react";
+import { collection, doc, onSnapshot, orderBy, query, setDoc, updateDoc, where } from "firebase/firestore";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Activity, Camera, CheckCircle2, Fingerprint, RefreshCw } from "lucide-react";
 import CameraCapture from "../components/CameraCapture";
 import PageHeader from "../components/PageHeader";
 import { useAuth } from "../contexts/AuthContext";
-import { db, storage } from "../services/firebase";
-import type { AppUser, BiometricCommand, BiometricMode, Company, PersonType, RolePermission, SchoolClass, UserRole } from "../types/domain";
-import { dataUrlToBlob } from "../utils/file";
-
+import { db } from "../services/firebase";
+import type { BiometricCommand, BiometricMode, Company, Person } from "../types/domain";
 const DEFAULT_DEVICE_ID = "arduino-digital-01";
 
-function emptyForm(companyId = "") {
-  return {
-    companyId,
-    type: "aluno" as PersonType,
-    name: "",
-    registration: "",
-    position: "",
-    email: "",
-    className: "",
-    rolePermissionId: "",
-    groupIds: [] as string[],
-    userRole: "professor" as UserRole,
-    canAccessSystem: false,
-    canRegisterAttendance: true,
-    biometricMode: "facial_digital" as BiometricMode,
-    digitalSensorId: "",
-  };
+const digitalSteps = [
+  { key: "ready", label: "Pronto" },
+  { key: "place_first", label: "1a leitura" },
+  { key: "remove_finger", label: "Retirar dedo" },
+  { key: "place_second", label: "2a leitura" },
+  { key: "done", label: "Registrada" },
+] as const;
+
+function usesDigital(person?: Person) {
+  return person?.biometricMode === "digital" || person?.biometricMode === "facial_digital";
+}
+
+function usesFacial(person?: Person) {
+  return person?.biometricMode === "facial" || person?.biometricMode === "facial_digital";
+}
+
+function biometricModeText(mode?: BiometricMode) {
+  if (mode === "facial_digital") return "Facial + digital";
+  if (mode === "facial") return "Somente facial";
+  if (mode === "digital") return "Somente digital";
+  return "Nao definido";
+}
+
+function sensorModeText(mode?: BiometricCommand["sensorMode"]) {
+  if (mode === "register") return "Cadastro";
+  if (mode === "attendance") return "Presenca";
+  if (mode === "ready") return "Pronto";
+  if (mode === "boot") return "Inicializando";
+  if (mode === "stop") return "Parado";
+  if (mode === "error") return "Erro";
+  return "Aguardando";
+}
+
+function formatSensorTime(value?: string) {
+  if (!value) return "-";
+  return new Date(value).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function stepIndex(step?: BiometricCommand["enrollmentStep"]) {
+  if (step === "processing") return 0;
+  const index = digitalSteps.findIndex((item) => item.key === step);
+  return index >= 0 ? index : 0;
+}
+
+function stepClass(itemIndex: number, currentIndex: number, status?: BiometricCommand["status"]) {
+  if (status === "error") return "error";
+  if (itemIndex < currentIndex) return "done";
+  if (itemIndex === currentIndex) return "active";
+  return "";
 }
 
 export default function BiometricRegister() {
   const { appUser, isTi, isManager } = useAuth();
   const [companies, setCompanies] = useState<Company[]>([]);
-  const [roles, setRoles] = useState<RolePermission[]>([]);
-  const [classes, setClasses] = useState<SchoolClass[]>([]);
-  const [form, setForm] = useState(() => emptyForm(appUser?.companyId || ""));
-  const [photo, setPhoto] = useState("");
+  const [people, setPeople] = useState<Person[]>([]);
+  const [companyId, setCompanyId] = useState(appUser?.companyId || "");
+  const [selectedPersonId, setSelectedPersonId] = useState("");
   const [command, setCommand] = useState<BiometricCommand | null>(null);
-  const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
-  const [messageType, setMessageType] = useState<"success" | "error">("success");
+  const [messageType, setMessageType] = useState<"success" | "error" | "info">("info");
+  const [facialPhoto, setFacialPhoto] = useState("");
+  const [facialMessage, setFacialMessage] = useState("");
+  const [facialMessageType, setFacialMessageType] = useState<"success" | "error" | "info">("info");
+  const [savingFacial, setSavingFacial] = useState(false);
+  const linkedCommandRef = useRef("");
+  const autoStartedPersonRef = useRef("");
 
-  const activeCompanyId = isTi ? form.companyId : appUser?.companyId || "";
+  const activeCompanyId = isTi ? companyId : appUser?.companyId || "";
 
   useEffect(() => {
     if (!appUser || isTi) return;
-    setForm((current) => ({ ...current, companyId: appUser.companyId }));
+    setCompanyId(appUser.companyId);
   }, [appUser, isTi]);
 
   useEffect(() => onSnapshot(query(collection(db, "companies"), orderBy("name")), (snapshot) => setCompanies(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as Company)))), []);
 
   useEffect(() => {
     if (!appUser) return undefined;
-    if (!activeCompanyId && isTi) return undefined;
-    const roleQuery = isTi && !activeCompanyId
-      ? query(collection(db, "rolePermissions"), orderBy("name"))
-      : query(collection(db, "rolePermissions"), where("companyId", "==", activeCompanyId), orderBy("name"));
-    return onSnapshot(roleQuery, (snapshot) => setRoles(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as RolePermission))));
+    if (isTi && !activeCompanyId) {
+      setPeople([]);
+      return undefined;
+    }
+
+    const peopleQuery = isTi
+      ? query(collection(db, "people"), where("companyId", "==", activeCompanyId), orderBy("name"))
+      : query(collection(db, "people"), where("companyId", "==", appUser.companyId), orderBy("name"));
+
+    return onSnapshot(peopleQuery, (snapshot) => {
+      setPeople(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as Person)));
+    });
   }, [activeCompanyId, appUser, isTi]);
 
   useEffect(() => {
-    if (!appUser) return undefined;
-    if (!activeCompanyId && isTi) return undefined;
-    const classQuery = isTi && !activeCompanyId
-      ? query(collection(db, "schoolClasses"), orderBy("name"))
-      : query(collection(db, "schoolClasses"), where("companyId", "==", activeCompanyId), orderBy("name"));
-    return onSnapshot(classQuery, (snapshot) => setClasses(snapshot.docs.map((item) => ({ id: item.id, ...item.data() } as SchoolClass))));
-  }, [activeCompanyId, appUser, isTi]);
+    if (!selectedPersonId) return;
+    if (people.some((person) => person.id === selectedPersonId)) return;
+    setSelectedPersonId("");
+  }, [people, selectedPersonId]);
 
   useEffect(() => {
-    if (!appUser || !activeCompanyId) return undefined;
+    if (!appUser || !activeCompanyId || !isManager) return undefined;
 
     const commandRef = doc(db, "biometricCommands", DEFAULT_DEVICE_ID);
     const now = new Date().toISOString();
     let unsubscribe: (() => void) | undefined;
+
     void setDoc(commandRef, {
       companyId: activeCompanyId,
       deviceId: DEFAULT_DEVICE_ID,
-      action: "enroll",
+      action: "register_mode",
       status: "waiting",
       requestedSensorId: "",
-      message: "Tela de cadastro biométrico aberta",
+      personId: "",
+      personName: "",
+      enrollmentStep: "ready",
+      message: "Tela de cadastro biometrico aberta",
       requestedAt: now,
       updatedAt: now,
     }, { merge: true }).then(() => {
       unsubscribe = onSnapshot(commandRef, (snapshot) => {
         if (!snapshot.exists()) return;
-        const data = { id: snapshot.id, ...snapshot.data() } as BiometricCommand;
-        setCommand(data);
-        if (data.status === "done" && data.sensorId) {
-          setForm((current) => current.digitalSensorId ? current : { ...current, digitalSensorId: data.sensorId || "" });
-        }
+        setCommand({ id: snapshot.id, ...snapshot.data() } as BiometricCommand);
       });
-    }).catch(() => undefined);
+    }).catch(() => {
+      setMessageType("error");
+      setMessage("Nao foi possivel acionar o sensor digital.");
+    });
 
     return () => {
       if (unsubscribe) unsubscribe();
-    };
-  }, [activeCompanyId, appUser]);
-
-  const selectedCompany = useMemo(() => companies.find((company) => company.id === activeCompanyId), [activeCompanyId, companies]);
-  const selectedRole = useMemo(() => roles.find((role) => role.id === form.rolePermissionId), [form.rolePermissionId, roles]);
-  const selectedClasses = useMemo(() => classes.filter((item) => form.groupIds.includes(item.id)), [classes, form.groupIds]);
-  const usesFacial = form.biometricMode === "facial" || form.biometricMode === "facial_digital";
-  const usesDigital = form.biometricMode === "digital" || form.biometricMode === "facial_digital";
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (!appUser || !isManager) return;
-    if (!activeCompanyId) {
-      setMessageType("error");
-      setMessage("Selecione uma empresa antes de salvar.");
-      return;
-    }
-    if (!form.canAccessSystem && !form.canRegisterAttendance) {
-      setMessageType("error");
-      setMessage("Marque acesso ao sistema, coleta de presença ou as duas opções.");
-      return;
-    }
-    if (usesFacial && !photo) {
-      setMessageType("error");
-      setMessage("Capture uma foto facial antes de salvar.");
-      return;
-    }
-
-    setSaving(true);
-    setMessage("");
-    try {
-      const now = new Date().toISOString();
-      const personRef = await addDoc(collection(db, "people"), {
+      void setDoc(commandRef, {
         companyId: activeCompanyId,
-        type: form.type,
-        name: form.name.trim(),
-        registration: form.registration.trim(),
-        email: form.email.trim(),
-        cpf: "",
-        department: selectedClasses.map((item) => item.name).join(", "),
-        className: form.className.trim(),
-        position: form.position.trim(),
-        rolePermissionId: selectedRole?.id || "",
-        rolePermissionName: selectedRole?.name || form.position.trim(),
-        canAccessSystem: form.canAccessSystem,
-        canRegisterAttendance: form.canRegisterAttendance,
-        groupIds: selectedClasses.map((item) => item.id),
-        biometricMode: form.biometricMode,
-        digitalSensorId: usesDigital ? form.digitalSensorId.trim() : "",
-        facialPhotoUrl: "",
-        facialStoragePath: "",
-        active: true,
-        createdAt: now,
-        updatedAt: now,
-      });
-
-      let facialPhotoUrl = "";
-      let facialStoragePath = "";
-
-      if (usesFacial && photo) {
-        facialStoragePath = `companies/${activeCompanyId}/people/${personRef.id}/facial-reference.jpg`;
-        await uploadBytes(ref(storage, facialStoragePath), dataUrlToBlob(photo), { contentType: "image/jpeg" });
-        facialPhotoUrl = await getDownloadURL(ref(storage, facialStoragePath));
-        await updateDoc(personRef, { facialPhotoUrl, facialStoragePath, updatedAt: new Date().toISOString() });
-      }
-
-      if (form.canAccessSystem) {
-        await addDoc(collection(db, "users"), {
-          name: form.name.trim(),
-          email: form.email.trim(),
-          role: form.userRole,
-          companyId: activeCompanyId,
-          companyName: selectedCompany?.name || "",
-          rolePermissionId: selectedRole?.id || "",
-          rolePermissionName: selectedRole?.name || form.position.trim(),
-          sourcePersonId: personRef.id,
-          active: true,
-          createdAt: now,
-          updatedAt: now,
-        } satisfies Omit<AppUser, "id"> & { rolePermissionId: string; rolePermissionName: string; sourcePersonId: string });
-      }
-
-      await Promise.all(selectedClasses.map((item) => updateDoc(doc(db, "schoolClasses", item.id), {
-        personIds: arrayUnion(personRef.id),
-        personNames: arrayUnion(form.name.trim()),
+        deviceId: DEFAULT_DEVICE_ID,
+        action: "stop",
+        status: "waiting",
+        message: "Tela de cadastro biometrico fechada",
         updatedAt: new Date().toISOString(),
-      })));
+      }, { merge: true });
+    };
+  }, [activeCompanyId, appUser, isManager]);
 
-      setMessageType("success");
-      setMessage("Cadastro biométrico salvo com sucesso.");
-      setPhoto("");
-      setForm(emptyForm(activeCompanyId));
-    } finally {
-      setSaving(false);
-    }
+  const activePeople = useMemo(() => people.filter((person) => person.active !== false), [people]);
+  const selectedPerson = useMemo(() => activePeople.find((person) => person.id === selectedPersonId), [activePeople, selectedPersonId]);
+  const selectedUsesDigital = usesDigital(selectedPerson);
+  const selectedUsesFacial = usesFacial(selectedPerson);
+  const commandBelongsToSelectedPerson = selectedPerson && command?.personId === selectedPerson.id;
+
+  async function startDigitalEnrollment(person = selectedPerson) {
+    if (!person || !isManager || !usesDigital(person)) return;
+
+    const commandRef = doc(db, "biometricCommands", DEFAULT_DEVICE_ID);
+    const now = new Date().toISOString();
+    linkedCommandRef.current = "";
+    setMessageType("info");
+    setMessage("Cadastro digital iniciado. Posicione o dedo no sensor quando ele pedir.");
+
+    await setDoc(commandRef, {
+      companyId: person.companyId,
+      deviceId: DEFAULT_DEVICE_ID,
+      action: "enroll",
+      status: "waiting",
+      enrollmentStep: "processing",
+      requestedSensorId: person.digitalSensorId || "",
+      personId: person.id,
+      personName: person.name,
+      message: "Cadastro digital solicitado",
+      requestedAt: now,
+      updatedAt: now,
+    }, { merge: true });
   }
+
+  useEffect(() => {
+    linkedCommandRef.current = "";
+    setFacialPhoto("");
+    setFacialMessage("");
+
+    if (!selectedPerson) {
+      autoStartedPersonRef.current = "";
+      setMessageType("info");
+      setMessage(activeCompanyId ? "Selecione uma pessoa para ver os tipos de biometria e iniciar o cadastro." : "Selecione uma empresa antes de escolher a pessoa.");
+      return;
+    }
+
+    if (!isManager) {
+      setMessageType("error");
+      setMessage("Seu perfil nao tem permissao para cadastrar biometrias.");
+      return;
+    }
+
+    if (!usesDigital(selectedPerson)) {
+      autoStartedPersonRef.current = selectedPerson.id;
+      setMessageType("info");
+      setMessage("Esta pessoa usa somente biometria facial. O sensor digital fica pronto, mas o cadastro digital nao sera iniciado.");
+      return;
+    }
+
+    if (autoStartedPersonRef.current === selectedPerson.id) return;
+    autoStartedPersonRef.current = selectedPerson.id;
+    void startDigitalEnrollment(selectedPerson).catch(() => {
+      setMessageType("error");
+      setMessage("Nao foi possivel enviar o comando de cadastro ao Arduino.");
+    });
+  }, [activeCompanyId, isManager, selectedPerson]);
+
+  useEffect(() => {
+    if (!command || !selectedPerson || command.status !== "done" || !command.sensorId) return;
+    if (command.personId !== selectedPerson.id) return;
+    const linkKey = `${selectedPerson.id}:${command.sensorId}:${command.updatedAt}`;
+    if (linkedCommandRef.current === linkKey) return;
+    linkedCommandRef.current = linkKey;
+
+    void updateDoc(doc(db, "people", selectedPerson.id), {
+      digitalSensorId: command.sensorId,
+      updatedAt: new Date().toISOString(),
+    }).then(() => {
+      setMessageType("success");
+      setMessage(`Digital cadastrada para ${selectedPerson.name} com ID ${command.sensorId}.`);
+    }).catch(() => {
+      setMessageType("error");
+      setMessage("A digital foi gravada no sensor, mas nao foi possivel salvar o vinculo na pessoa.");
+    });
+  }, [command, selectedPerson]);
+
+ 
+  async function saveFacialReference() {
+  if (!selectedPerson || !facialPhoto || !isManager) return;
+
+  setSavingFacial(true);
+  setFacialMessage("");
+
+  try {
+    await updateDoc(doc(db, "people", selectedPerson.id), {
+      facialPhotoBase64: facialPhoto,
+      facialPhotoUrl: facialPhoto,
+      facialStoragePath: "base64-firestore",
+      updatedAt: new Date().toISOString(),
+    });
+
+    setFacialMessageType("success");
+    setFacialMessage(`Facial cadastrada para ${selectedPerson.name}.`);
+    setFacialPhoto("");
+  } catch {
+    setFacialMessageType("error");
+    setFacialMessage("Nao foi possivel salvar a facial da pessoa.");
+  } finally {
+    setSavingFacial(false);
+  }
+}
+
+  const sensorStatusText = useMemo(() => {
+    if (!command) return "Aguardando bridge local.";
+    if (command.sensorOnline === false) return command.lastSensorMessage || command.message || "Sensor digital desconectado.";
+    if (commandBelongsToSelectedPerson && command.status === "done") return `Digital recebida: ID ${command.sensorId || selectedPerson?.digitalSensorId || "-"}.`;
+    if (commandBelongsToSelectedPerson && command.status === "error") return command.lastSensorMessage || command.message || "Erro informado pelo sensor digital.";
+    if (command.lastSensorMessage) return command.lastSensorMessage;
+    if (command.status === "sent") return "Comando enviado. Aguardando resposta do Arduino.";
+    if (command.status === "active") return "Sensor ativo e pronto para configuracao.";
+    return message || "Aguardando sensor local.";
+  }, [command, commandBelongsToSelectedPerson, message, selectedPerson]);
+
+  const sensorStatusClass = command?.sensorOnline === false || command?.status === "error" || messageType === "error"
+    ? "error-text"
+    : (commandBelongsToSelectedPerson && command?.status === "done") || messageType === "success"
+      ? "success-text"
+      : "muted";
+
+  const currentStep = commandBelongsToSelectedPerson ? command?.enrollmentStep : selectedUsesDigital ? "ready" : "idle";
+  const currentStepIndex = stepIndex(currentStep);
+  const animationStep = currentStep || "idle";
 
   return (
     <>
-      <PageHeader title="Cadastro biométrico unificado" subtitle="Cadastre a pessoa, defina o tipo de acesso e vincule biometria facial, digital ou ambas." />
+      <PageHeader title="Cadastro biometrico" subtitle="Selecione a pessoa, confira o tipo de biometria e acompanhe o cadastro em tempo real." />
       <section className="panel biometric-panel">
-        <form className="biometric-form" onSubmit={submit}>
-          <div className="form-grid biometric-person-grid">
-            {isTi ? (
-              <label>Empresa<select value={form.companyId} onChange={(event) => setForm({ ...form, companyId: event.target.value })} required><option value="">Selecione</option>{companies.map((company) => <option value={company.id} key={company.id}>{company.name}</option>)}</select></label>
-            ) : null}
-            <label className="is-wide">Nome<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required placeholder="Nome completo" /></label>
-            <label>Matrícula<input value={form.registration} onChange={(event) => setForm({ ...form, registration: event.target.value })} required placeholder="RA, matrícula ou código" /></label>
-            <label>Cargo<input value={form.position} onChange={(event) => setForm({ ...form, position: event.target.value })} required placeholder="Professor, aluno, coordenação..." /></label>
-            <label>Tipo<select value={form.type} onChange={(event) => setForm({ ...form, type: event.target.value as PersonType })}><option value="aluno">Aluno</option><option value="colaborador">Colaborador</option></select></label>
-            <label>E-mail<input value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} required={form.canAccessSystem} type="email" placeholder={form.canAccessSystem ? "Obrigatório para acesso" : "Opcional"} /></label>
-            <label>Perfil do sistema<select value={form.userRole} disabled={!form.canAccessSystem} onChange={(event) => setForm({ ...form, userRole: event.target.value as UserRole })}><option value="professor">Professor</option><option value="administrativo">Administrativo</option><option value="gerente">Gerente</option><option value="colaborador">Colaborador</option><option value="aluno">Aluno</option><option value="ti">TI</option></select></label>
-            <label>Cargo/permissões<select value={form.rolePermissionId} onChange={(event) => setForm({ ...form, rolePermissionId: event.target.value })}><option value="">Usar cargo digitado</option>{roles.map((role) => <option value={role.id} key={role.id}>{role.name}</option>)}</select></label>
-            <label>Turmas<select multiple value={form.groupIds} onChange={(event) => setForm({ ...form, groupIds: Array.from(event.target.selectedOptions, (option) => option.value) })}>{classes.map((item) => <option value={item.id} key={item.id}>{item.name} {item.room ? `· ${item.room}` : ""}</option>)}</select></label>
-            <label>Tipo de cadastro<select value={form.biometricMode} onChange={(event) => setForm({ ...form, biometricMode: event.target.value as BiometricMode })}><option value="facial_digital">Facial e digital</option><option value="facial">Somente facial</option><option value="digital">Somente digital</option></select></label>
-            {usesDigital ? <label>ID da digital no sensor<input value={form.digitalSensorId} onChange={(event) => setForm({ ...form, digitalSensorId: event.target.value })} required placeholder="Ex.: 1, 2, 3..." /></label> : null}
-          </div>
-
-          <div className="access-grid">
-            <label className="checkbox-card">
-              <input checked={form.canAccessSystem} onChange={(event) => setForm({ ...form, canAccessSystem: event.target.checked })} type="checkbox" />
-              <span><ShieldCheck size={18} /> Acesso ao sistema</span>
-            </label>
-            <label className="checkbox-card">
-              <input checked={form.canRegisterAttendance} onChange={(event) => setForm({ ...form, canRegisterAttendance: event.target.checked })} type="checkbox" />
-              <span><UserCheck size={18} /> Coleta de presença</span>
-            </label>
-          </div>
-
-          {usesDigital ? (
-            <div className="command-banner">
-              <Fingerprint size={20} />
-              <div>
-                <strong>Cadastro digital ativo</strong>
-                <span>{command?.status === "done" ? `Digital recebida: ${command.sensorId || form.digitalSensorId || "sem ID"}` : command?.status === "sent" ? "Comando enviado ao sensor" : "Aguardando sensor local"}</span>
-              </div>
-            </div>
+        <div className="form-grid biometric-person-grid">
+          {isTi ? (
+            <label>Empresa<select value={companyId} onChange={(event) => setCompanyId(event.target.value)} required><option value="">Selecione</option>{companies.map((company) => <option value={company.id} key={company.id}>{company.name}</option>)}</select></label>
           ) : null}
+          <label className="is-wide">Pessoa<select value={selectedPersonId} onChange={(event) => setSelectedPersonId(event.target.value)} disabled={!activeCompanyId || !activePeople.length || !isManager} required><option value="">Selecione</option>{activePeople.map((person) => <option value={person.id} key={person.id}>{person.name} - {person.registration} - {biometricModeText(person.biometricMode)}</option>)}</select></label>
+        </div>
 
-          <div className="biometric-grid">
-            {usesFacial ? (
-              <div>
-                <h3>Biometria facial</h3>
-                <p className="muted">A câmera só é ativada depois de clicar em abrir câmera.</p>
-                <CameraCapture onCapture={setPhoto} />
-              </div>
-            ) : null}
-            {usesDigital ? (
-              <div className="digital-card">
-                <h3>Biometria digital</h3>
-                <p>O bridge local fica pronto ao entrar nesta tela e vincula o ID informado ou recebido do sensor.</p>
-                <div className="fingerprint-preview"><Fingerprint size={78} /></div>
+        {!activePeople.length && activeCompanyId ? <p className="info-box">Nenhuma pessoa ativa cadastrada. Cadastre alunos ou colaboradores antes de vincular biometria.</p> : null}
+
+        {selectedPerson ? (
+          <div className="selected-biometry-card">
+            <div>
+              <span className="eyebrow">Pessoa selecionada</span>
+              <h2>{selectedPerson.name}</h2>
+              <p>{selectedPerson.registration} {selectedPerson.department ? `- ${selectedPerson.department}` : ""}</p>
+            </div>
+            <div className="biometry-chip-row">
+              <span className={`biometry-chip ${selectedUsesFacial ? "enabled" : ""}`}><Camera size={16} /> Facial {selectedPerson.facialPhotoBase64 || selectedPerson.facialPhotoUrl ? "cadastrada" : "pendente"}</span>
+              <span className={`biometry-chip ${selectedUsesDigital ? "enabled" : ""}`}><Fingerprint size={16} /> Digital {selectedPerson.digitalSensorId ? `ID ${selectedPerson.digitalSensorId}` : "pendente"}</span>
+            </div>
+            <strong>{biometricModeText(selectedPerson.biometricMode)}</strong>
+          </div>
+        ) : null}
+
+        <div className="command-banner sensor-live-banner">
+          <Activity size={20} />
+          <div>
+            <strong>Status real do sensor</strong>
+            <span className={sensorStatusClass}>{sensorStatusText}</span>
+            <div className="sensor-meta-row">
+              <small>{command?.sensorOnline ? "Online" : "Sem sinal"}</small>
+              <small>{command?.sensorReady ? "Pronto" : "Preparando"}</small>
+              <small>Modo: {sensorModeText(command?.sensorMode)}</small>
+              <small>Digitais: {command?.sensorTemplateCount ?? "-"}</small>
+              <small>Ultimo sinal: {formatSensorTime(command?.lastSeenAt)}</small>
+            </div>
+          </div>
+        </div>
+
+        {selectedPerson ? (
+          <div className="biometric-register-grid">
+            {selectedUsesDigital ? (
+              <div className="digital-card enrollment-card">
+                <div className="card-title-row">
+                  <div>
+                    <h3>Cadastro digital</h3>
+                    <p>A leitura acontece em duas etapas: coloque o dedo, retire e coloque o mesmo dedo novamente.</p>
+                  </div>
+                  <button className="btn btn-secondary small" disabled={!isManager} type="button" onClick={() => void startDigitalEnrollment()}><RefreshCw size={14} /> Reiniciar</button>
+                </div>
+
+                <div className={`fingerprint-enrollment ${animationStep} ${command?.status === "error" ? "error" : ""}`}>
+                  <div className="sensor-pad">
+                    <Fingerprint size={72} />
+                    <div className="scan-line" />
+                  </div>
+                  <div className="finger-orb"><Fingerprint size={34} /></div>
+                </div>
+
+                <div className="enrollment-steps">
+                  {digitalSteps.map((item, index) => (
+                    <span className={stepClass(index, currentStepIndex, commandBelongsToSelectedPerson ? command?.status : undefined)} key={item.key}>
+                      {index < currentStepIndex || (item.key === "done" && command?.status === "done") ? <CheckCircle2 size={14} /> : null}
+                      {item.label}
+                    </span>
+                  ))}
+                </div>
+
+                <p className={sensorStatusClass}>{sensorStatusText}</p>
                 <small>Dispositivo: {DEFAULT_DEVICE_ID}</small>
               </div>
             ) : null}
-          </div>
 
-          {message ? <p className={messageType === "success" ? "success-text" : "error-text"}>{message}</p> : null}
-          <div className="form-actions"><button className="btn btn-primary" disabled={saving || !isManager} type="submit">{saving ? "Salvando..." : "Salvar cadastro"}</button></div>
-        </form>
+            {selectedUsesFacial ? (
+              <div className="digital-card facial-register-card">
+                <div className="card-title-row">
+                  <div>
+                    <h3>Cadastro facial</h3>
+                    <p>Capture a foto de referencia da pessoa e salve para o reconhecimento facial.</p>
+                  </div>
+                  {selectedPerson.facialPhotoBase64 || selectedPerson.facialPhotoUrl ? (
+                  <span className="badge presente">cadastrada</span>
+                ) : (
+                  <span className="badge pendente">pendente</span>
+                )}
+                
+                </div>
+                <CameraCapture onCapture={setFacialPhoto} />
+                <button className="btn btn-primary full" disabled={!facialPhoto || savingFacial || !isManager} type="button" onClick={() => void saveFacialReference()}>{savingFacial ? "Salvando..." : "Salvar facial"}</button>
+                {facialMessage ? <p className={facialMessageType === "success" ? "success-text" : facialMessageType === "error" ? "error-text" : "muted"}>{facialMessage}</p> : null}
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div className="empty-biometry-state">
+            <Fingerprint size={64} />
+            <strong>Aguardando selecao</strong>
+            <span>Escolha uma pessoa para exibir os cadastros facial e digital configurados para ela.</span>
+          </div>
+        )}
       </section>
     </>
   );
